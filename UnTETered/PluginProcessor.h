@@ -122,6 +122,8 @@ private:
     int  dbgBlocksAfterStop  = 0;
     bool dbgLoggedNoPlayhead = false;
     bool dbgLoggedNoPosition = false;
+    std::atomic<double> dbgRequestedJumpBar    { -1.0 }; // set on the message thread, read on the audio thread
+    std::atomic<double> dbgRequestedJumpTimeMs { 0.0 };
 
     mutable juce::CriticalSection gridStateLock;
     GridState gridState;

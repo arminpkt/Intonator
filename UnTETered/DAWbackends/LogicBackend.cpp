@@ -62,8 +62,10 @@ std::optional<juce::MidiMessage> LogicBackend::beatsToGotoMessage(double targetB
     int targetHours = std::min(wholeSeconds / 3600, 23);
     int targetMinutes = wholeSeconds % 3600 / 60;
     int targetSeconds = wholeSeconds % 60;
-    int targetFrames = std::min(static_cast<int>((totalSeconds - wholeSeconds) * FRAME_RATE),
-                        static_cast<int>(FRAME_RATE) - 1);
+
+    const double framePosition = (totalSeconds - wholeSeconds) * FRAME_RATE;
+    int targetFrames = std::min(static_cast<int>(framePosition), static_cast<int>(FRAME_RATE) - 1);
+    int targetSubframes = juce::jlimit(0, 99, static_cast<int>((framePosition - targetFrames) * 100.0));
 
     BACKEND_LOG("LogicBackend: target beat " << targetBeat
         << ", now at beat " << currentPositionBeats
@@ -71,7 +73,16 @@ std::optional<juce::MidiMessage> LogicBackend::beatsToGotoMessage(double targetB
         << " -> " << juce::String(targetHours).paddedLeft('0', 2)
         << ":"    << juce::String(targetMinutes).paddedLeft('0', 2)
         << ":"    << juce::String(targetSeconds).paddedLeft('0', 2)
-        << ":"    << juce::String(targetFrames).paddedLeft('0', 2));
+        << ":"    << juce::String(targetFrames).paddedLeft('0', 2)
+        << "."    << juce::String(targetSubframes).paddedLeft('0', 2)
+        << " @ " << FRAME_RATE << " fps");
 
-    return juce::MidiMessage::midiMachineControlGoto(targetHours, targetMinutes, targetSeconds, targetFrames);
+    juce::MidiMessage::MidiMachineControlGoto locate {};
+    locate.deviceId  = 0;
+    locate.hours = static_cast<uint8_t>((static_cast<int>(FRAME_RATE_ENUM) << 5) | targetHours);
+    locate.minutes = static_cast<uint8_t>(targetMinutes);
+    locate.seconds = static_cast<uint8_t>(targetSeconds);
+    locate.frames = static_cast<uint8_t>(targetFrames);
+    locate.subframes = static_cast<uint8_t>(targetSubframes);
+    return juce::MidiMessage::midiMachineControlGoto(locate);
 }

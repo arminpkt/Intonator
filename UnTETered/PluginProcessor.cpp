@@ -385,15 +385,10 @@ void UnTETeredAudioProcessor::playMidi(juce::MidiBuffer& midiMessages, int numSa
     const double blockBars         = blockQuarterNotes / qnPerBar;
     const double endBar            = startBar + blockBars;
 
-    const bool positionJumpedBack = (lastExpectedBar >= 0.0)
-                                 && (startBar < lastExpectedBar - 0.5 * blockBars);
-    if (positionJumpedBack)
-    {
-        BACKEND_LOG("position jumped back: startBar=" << startBar << " expected=" << lastExpectedBar
-                    << " releasing " << (int) noteTracker.numActive() << " notes"); // DEBUG
-        noteTracker.releaseAll(midiMessages);
-    }
-
+    // A jump in either direction, or the first block after playback started.
+    const bool playbackStarted = lastExpectedBar < 0.0;
+    const bool positionJumped  = !playbackStarted
+                              && std::abs(startBar - lastExpectedBar) > 0.5 * blockBars;
     lastExpectedBar = endBar;
 
     PlaybackSequence seqCopy;
@@ -401,6 +396,27 @@ void UnTETeredAudioProcessor::playMidi(juce::MidiBuffer& midiMessages, int numSa
         const juce::ScopedLock sl(playbackLock);
         seqCopy = playbackSequence;
     }
+
+    if (playbackStarted || positionJumped)
+    {
+        // DEBUG measurement: where did the host actually land compared to what UnTETered asked for?
+        const double requestedBar = dbgRequestedJumpBar.exchange(-1.0);
+        const double barMs = qnPerBar * 60.0 / bpm * 1000.0;
+        if (requestedBar >= 0.0)
+            BACKEND_LOG((playbackStarted ? "play start" : "jump") << ": requested bar " << requestedBar
+                        << ", host at bar " << startBar
+                        << ", offset " << (startBar - requestedBar) * barMs << " ms"
+                        << ", " << juce::Time::getMillisecondCounterHiRes() - dbgRequestedJumpTimeMs.load()
+                        << " ms after request");
+        else
+            BACKEND_LOG((playbackStarted ? "play start" : "jump") << " (not from UnTETered): host at bar " << startBar);
+
+        // Release what was sounding, then start every note that overlaps the new position.
+        const int released = noteTracker.releaseAll(midiMessages);
+        const int chased   = seqCopy.valid ? noteTracker.chase(seqCopy.messages, startBar, midiMessages) : 0;
+        BACKEND_LOG("  released " << released << ", chased " << chased << " notes"); // DEBUG
+    }
+
     if (!seqCopy.valid) return;
 
     for (const auto& msg : seqCopy.messages)
@@ -421,6 +437,8 @@ void UnTETeredAudioProcessor::playMidi(juce::MidiBuffer& midiMessages, int numSa
 
 void UnTETeredAudioProcessor::requestHostPlayheadJumpToBar(double targetBar) noexcept
 {
+    dbgRequestedJumpTimeMs.store(juce::Time::getMillisecondCounterHiRes()); // DEBUG measurement
+    dbgRequestedJumpBar.store(targetBar);
     double targetPpq = TimelineHelpers::barToPpqClamped(targetBar, transportState.numerator, transportState.denominator);
     dawBackend->requestPlayheadJump(targetPpq);
 }
