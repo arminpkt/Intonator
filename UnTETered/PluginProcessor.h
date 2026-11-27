@@ -13,6 +13,7 @@
 #include "view/interfaces/PianoRollStateHelpers.h"
 #include "DAWbackends/DAWBackend.h"
 #include "DRM/LicenseGuard.h"
+#include "logic/NoteTracker.h"
 
 struct PlaybackSequence
 {
@@ -111,10 +112,9 @@ private:
     std::unique_ptr<DAWBackend> createDAWBackend();
     void setTransportStateFromHost(juce::AudioPlayHead*);
     void rebuildPlaybackSequence();
-    void flushActiveNotes(juce::MidiBuffer& midiMessages);
     void playMidi(juce::MidiBuffer& midiMessages, int numSamples);
 
-    std::set<std::pair<int, int>> activeNotes; // pair<channel, note>
+    NoteTracker noteTracker; // releases sequence notes on stop / jumps (Logic workaround inside)
     double lastExpectedBar = -1.0;
 
     // DEBUG (hanging notes in Logic): remove before release

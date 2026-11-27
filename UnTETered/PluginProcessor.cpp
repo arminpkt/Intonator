@@ -98,7 +98,7 @@ void UnTETeredAudioProcessor::releaseResources()
 void UnTETeredAudioProcessor::reset()
 {
     // DEBUG: Logic calls this (AU Reset) on stop/seek. Possibly from a non-audio thread,
-    // so only log here, don't touch activeNotes.
+    // so only log here, don't touch noteTracker.
     BACKEND_LOG("reset()");
 }
 
@@ -149,7 +149,7 @@ void UnTETeredAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             BACKEND_LOG("transport " << (dbgPlaying ? "PLAY" : "STOP")
                         << " ppq=" << transportState.ppqPosition.load(std::memory_order_relaxed)
                         << " block=" << buffer.getNumSamples()
-                        << " activeNotes=" << (int) activeNotes.size());
+                        << " activeNotes=" << (int) noteTracker.numActive());
             dbgLastPlaying     = dbgPlaying;
             dbgBlocksAfterStop = 0;
         }
@@ -158,7 +158,7 @@ void UnTETeredAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             ++dbgBlocksAfterStop;
             BACKEND_LOG("  block while stopped #" << dbgBlocksAfterStop
                         << " size=" << buffer.getNumSamples()
-                        << " activeNotes=" << (int) activeNotes.size());
+                        << " activeNotes=" << (int) noteTracker.numActive());
         }
     }
     playMidi(midiMessages, buffer.getNumSamples());
@@ -345,16 +345,6 @@ void UnTETeredAudioProcessor::rebuildPlaybackSequence()
     playbackDirty.store(false, std::memory_order_release);
 }
 
-void UnTETeredAudioProcessor::flushActiveNotes(juce::MidiBuffer& midiMessages)
-{
-    if (!activeNotes.empty()) // DEBUG
-        BACKEND_LOG("flush " << (int) activeNotes.size() << " notes -> noteOff at sample 0");
-
-    for (const auto& [channel, noteNumber] : activeNotes)
-        midiMessages.addEvent(juce::MidiMessage::noteOff(channel, noteNumber), 0);
-    activeNotes.clear();
-}
-
 void UnTETeredAudioProcessor::playMidi(juce::MidiBuffer& midiMessages, int numSamples)
 {
     if (playbackDirty.load(std::memory_order_acquire))
@@ -369,10 +359,24 @@ void UnTETeredAudioProcessor::playMidi(juce::MidiBuffer& midiMessages, int numSa
 
     if (!isPlaying || bpm <= 0.0 || sr <= 0.0 || denominator <= 0 || numSamples <= 0)
     {
-        flushActiveNotes(midiMessages);
+        // Logic drops MIDI FX output in the block where transport stops,
+        // so the note-offs are repeated for a short window (see NoteTracker).
+        const int released = noteTracker.releaseAllAndArmResend(midiMessages);
+        if (released > 0)
+        {
+            BACKEND_LOG("stop: released " << released << " notes, resending note-offs for 50 ms"); // DEBUG
+        }
+        else
+        {
+            const auto result = noteTracker.processResend(midiMessages, numSamples, sr);
+            if (result == NoteTracker::ResendResult::finished)
+                BACKEND_LOG("stop: resend window done, sent All Notes Off"); // DEBUG
+        }
         lastExpectedBar = -1.0;
         return;
     }
+
+    noteTracker.cancelResend();
 
     const double qnPerBar = 4.0 * static_cast<double>(numerator) / static_cast<double>(denominator);
     const double startBar = ppq / qnPerBar;
@@ -385,8 +389,9 @@ void UnTETeredAudioProcessor::playMidi(juce::MidiBuffer& midiMessages, int numSa
                                  && (startBar < lastExpectedBar - 0.5 * blockBars);
     if (positionJumpedBack)
     {
-        BACKEND_LOG("position jumped back: startBar=" << startBar << " expected=" << lastExpectedBar); // DEBUG
-        flushActiveNotes(midiMessages);
+        BACKEND_LOG("position jumped back: startBar=" << startBar << " expected=" << lastExpectedBar
+                    << " releasing " << (int) noteTracker.numActive() << " notes"); // DEBUG
+        noteTracker.releaseAll(midiMessages);
     }
 
     lastExpectedBar = endBar;
@@ -410,8 +415,7 @@ void UnTETeredAudioProcessor::playMidi(juce::MidiBuffer& midiMessages, int numSa
 
         midiMessages.addEvent(msg, sampleOffset);
 
-        if (msg.isNoteOn())  activeNotes.insert({ msg.getChannel(), msg.getNoteNumber() });
-        else if (msg.isNoteOff()) activeNotes.erase({ msg.getChannel(), msg.getNoteNumber() });
+        noteTracker.track(msg);
     }
 }
 
